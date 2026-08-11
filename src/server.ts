@@ -38,7 +38,11 @@ app.post("/chat", async (req, res) => {
       model: "gpt-4o-mini",
       temperature: 0.2,
       messages: [
-        { role: "system", content: "You are a helpful assistant. Keep answers short and accurate." },
+        {
+          role: "system",
+          content:
+            "You are a helpful assistant. Keep answers short and accurate.",
+        },
         { role: "user", content: parsed.data.prompt },
       ],
     });
@@ -52,18 +56,25 @@ app.post("/chat", async (req, res) => {
         latencyMs: Date.now() - start,
       },
     });
-} catch (err: any) {
-  console.error("OpenAI error:", err?.status, err?.message, err?.error?.message, err?.response?.data);
+  } catch (err: any) {
+    console.error(
+      "OpenAI error:",
+      err?.status,
+      err?.message,
+      err?.error?.message,
+      err?.response?.data,
+    );
 
-  return res.status(500).json({
-    error: "OpenAI request failed",
-    details: err?.error?.message || err?.message || "unknown",
-    status: err?.status,
-    meta: { latencyMs: Date.now() - start },
-  });
-}
-
+    return res.status(500).json({
+      error: "OpenAI request failed",
+      details: err?.error?.message || err?.message || "unknown",
+      status: err?.status,
+      meta: { latencyMs: Date.now() - start },
+    });
+  }
 });
 
 const port = process.env.PORT ? Number(process.env.PORT) : 3000;
-app.listen(port, () => console.log(`Server listening on http://localhost:${port}`));
+app.listen(port, () =>
+  console.log(`Server listening on http://localhost:${port}`),
+);
