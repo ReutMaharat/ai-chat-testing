@@ -1,107 +1,186 @@
 import OpenAI from "openai";
 import * as dotenv from "dotenv";
+import { z } from "zod";
 
 dotenv.config();
 
+const navigationDecisionSchema = z.object({
+  selected: z.string().min(1),
+});
+
+const searchTermSchema = z.object({
+  searchTerm: z.string().trim().min(1),
+});
+
+const rankedResultSchema = z.object({
+  bestMatch: z.string().min(1),
+});
+
 export class LlmClient {
-  private openai: OpenAI;
-  private failedTerms: string[] = [];
+  private readonly openai: OpenAI;
+  private readonly model = "gpt-4o-mini";
 
-  constructor() {
-    const apiKey = process.env.OPENAI_API_KEY;
-
+  constructor(apiKey = process.env.OPENAI_API_KEY) {
     if (!apiKey) {
-      throw new Error("Missing OPENAI_API_KEY in environment variables");
+      throw new Error(
+        "Missing OPENAI_API_KEY in environment variables",
+      );
     }
 
-    this.openai = new OpenAI({
-      apiKey: apiKey,
-    });
+    this.openai = new OpenAI({ apiKey });
   }
 
-  clearMemory() {
-    this.failedTerms = [];
-  }
-
-  async analyzePage(prompt: string): Promise<string> {
-    const response = await this.openai.chat.completions.create({
-      model: "gpt-4o", // או דגם אחר שאת מעדיפה
-      messages: [{ role: "user", content: prompt }],
-    });
-
-    return response.choices[0]?.message.content || "";
-  }
-
-  async decide(options: string[], description: string): Promise<string> {
-    const prompt = `
-    Given these navigation options: [${options.join(", ")}]
-    Which one best matches this goal: "${description}"?
-    Respond with ONLY the exact name from the list. If none match, respond 'None'.
-  `;
-
-    const response = await this.openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a precise navigation assistant. Answer with one word only.",
-        },
-        { role: "user", content: prompt },
-      ],
-    });
-
-    return response.choices[0]?.message?.content?.trim() || "None";
-  }
-
-  async extractSearchTerm(userRequest: string): Promise<string> {
-    const prompt = `
-      Based on this user request: "${userRequest}"
-      Extract ONLY one English keyword for a clothing store catalog.
-      
-      **Avoid these words (they previously returned 0 results): [${this.failedTerms.join(", ")}]**
-      If there are failed words, try a more general category or a different attribute.
-      
-      Respond with the keyword only.
-    `;
-
-    const response = await this.openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [
-        {
-          role: "system",
-          content: "You are a search expert. You adapt based on failures.",
-        },
-        { role: "user", content: prompt },
-      ],
-    });
-
-    const term = response.choices?.[0]?.message?.content?.trim() || "";
-    return term;
-  }
-
-  markAsFailed(term: string) {
-    if (term && !this.failedTerms.includes(term)) {
-      this.failedTerms.push(term);
+  async decide(
+    options: string[],
+    description: string,
+  ): Promise<string> {
+    if (options.length === 0) {
+      return "None";
     }
+
+    const content = await this.createJsonCompletion(
+      `Select exactly one option from: ${JSON.stringify(options)}. If none is relevant, return "None". Return JSON: {"selected":"string"}.`,
+      description,
+    );
+
+    const result = this.parseJson(
+      content,
+      navigationDecisionSchema,
+      "navigation decision",
+    );
+
+    if (result.selected === "None") {
+      return "None";
+    }
+
+    const matchedOption = options.find(
+      (option) =>
+        option.toLowerCase() === result.selected.toLowerCase(),
+    );
+
+    if (!matchedOption) {
+      throw new Error(
+        `LLM returned an unknown navigation option: "${result.selected}"`,
+      );
+    }
+
+    return matchedOption;
+  }
+
+  async extractSearchTerm(
+    userRequest: string,
+  ): Promise<string> {
+    const content = await this.createJsonCompletion(
+      'Extract one concise product-category search term suitable for a simple search bar (for example: "dress", "top", "jeans"). Return JSON: {"searchTerm":"string"}.',
+      userRequest,
+    );
+
+    const result = this.parseJson(
+      content,
+      searchTermSchema,
+      "search term",
+    );
+
+    return result.searchTerm;
   }
 
   async rankResults(
     productNames: string[],
     userIntent: string,
   ): Promise<string> {
-    const prompt = `
-    User wants: "${userIntent}"
-    Found these products: [${productNames.join(", ")}]
-    Which one is the best match? 
-    Respond with the product name only. If none are relevant, say 'None'.
-  `;
+    if (productNames.length === 0) {
+      return "None";
+    }
 
-    const response = await this.openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [{ role: "user", content: prompt }],
-    });
+    const content = await this.createJsonCompletion(
+      `Given this product list: ${JSON.stringify(productNames)}, select the best match for the user request. Consider category, color, pattern, and style. If no product is relevant, return "None". Return JSON: {"bestMatch":"string"}.`,
+      userIntent,
+    );
 
-    return response.choices[0]?.message.content || "None";
+    const result = this.parseJson(
+      content,
+      rankedResultSchema,
+      "ranked result",
+    );
+
+    if (result.bestMatch === "None") {
+      return "None";
+    }
+
+    const matchedProduct = productNames.find(
+      (product) =>
+        product.toLowerCase() ===
+        result.bestMatch.toLowerCase(),
+    );
+
+    if (!matchedProduct) {
+      throw new Error(
+        `LLM returned a product that was not present in the UI: "${result.bestMatch}"`,
+      );
+    }
+
+    return matchedProduct;
+  }
+
+  private async createJsonCompletion(
+    systemPrompt: string,
+    userPrompt: string,
+  ): Promise<string> {
+    const response =
+      await this.openai.chat.completions.create({
+        model: this.model,
+        temperature: 0,
+        messages: [
+          {
+            role: "system",
+            content: systemPrompt,
+          },
+          {
+            role: "user",
+            content: userPrompt,
+          },
+        ],
+        response_format: {
+          type: "json_object",
+        },
+      });
+
+    const content =
+      response.choices[0]?.message?.content;
+
+    if (!content) {
+      throw new Error("LLM returned an empty response");
+    }
+
+    return content;
+  }
+
+  private parseJson<T>(
+    content: string,
+    schema: z.ZodType<T>,
+    context: string,
+  ): T {
+    let parsed: unknown;
+
+    try {
+      parsed = JSON.parse(content);
+    } catch (error) {
+      throw new Error(
+        `LLM returned invalid JSON for ${context}`,
+        {
+          cause: error,
+        },
+      );
+    }
+
+    const result = schema.safeParse(parsed);
+
+    if (!result.success) {
+      throw new Error(
+        `LLM returned an invalid payload for ${context}: ${result.error.message}`,
+      );
+    }
+
+    return result.data;
   }
 }

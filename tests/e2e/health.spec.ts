@@ -1,9 +1,21 @@
 import { test, expect } from "@playwright/test";
 
-test("health endpoint is OK", async ({ request }) => {
-  const res = await request.get("http://localhost:3000/health");
-  expect(res.ok()).toBeTruthy();
+test.describe("Health API", () => {
+  test("should return 200 and healthy status", async ({
+    request,
+  }) => {
+    const response = await request.get(
+      "http://localhost:3000/health",
+    );
 
-  const json = await res.json();
-  expect(json.ok).toBe(true);
+    expect(response.status()).toBe(200);
+
+    await expect(response).toBeOK();
+
+    const body = await response.json();
+
+    expect(body).toEqual({
+      ok: true,
+    });
+  });
 });
